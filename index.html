@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MyMediPlan - 药物管理助手</title>
+  <!-- PWA Manifest -->
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="icons/icon-512.png">
+  <meta name="theme-color" content="#2c6fbb">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; font-family: "Helvetica Neue", "PingFang SC", sans-serif; }
+    body { background: #f9f9f9; color: #333; display: flex; height: 100vh; }
+    .sidebar { width: 35%; background: white; border-right: 1px solid #eee; overflow-y: auto; padding: 16px; }
+    .sidebar h2 { margin-bottom: 16px; color: #2c6fbb; }
+    .drug-item { padding: 12px; margin-bottom: 8px; background: #f0f7ff; border-radius: 8px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
+    .drug-item.active { background: #d0e7ff; border-left: 4px solid #2c6fbb; }
+    .delete-btn { background: #ff6b6b; color: white; border: none; border-radius: 4px; padding: 4px 8px; font-size: 12px; cursor: pointer; }
+    .main { flex: 1; padding: 20px; overflow-y: auto; }
+    .form-group { margin-bottom: 16px; }
+    label { display: block; margin-bottom: 6px; font-weight: bold; }
+    input, select, button { width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 16px; }
+    button { background: #2c6fbb; color: white; border: none; cursor: pointer; margin-top: 10px; }
+    button:hover { background: #1e5aa8; }
+    .progress-container { margin-top: 20px; background: #e0e0e0; height: 20px; border-radius: 10px; overflow: hidden; }
+    .progress-bar { height: 100%; background: #4caf50; transition: width 0.3s; }
+    .take-btn { background: #4caf50; margin-top: 15px; }
+    .notification { position: fixed; top: 20px; right: 20px; background: #4caf50; color: white; padding: 12px 20px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.2); z-index: 1000; display: none; }
+  </style>
+</head>
+<body>
+  <div id="notification" class="notification">该服药了！</div>
+  <div class="sidebar">
+    <h2>我的药物</h2>
+    <div id="drugList"></div>
+    <button id="addNewBtn">+ 添加新药物</button>
+  </div>
+  <div class="main">
+    <div id="formContainer">
+      <h2>请点击“+ 添加新药物”开始</h2>
+    </div>
+  </div>
+
+  <script>
+    let drugs = JSON.parse(localStorage.getItem('drugs') || '[]');
+    let currentDrugId = null;
+
+    if (Notification.permission === "default") {
+      Notification.requestPermission();
+    }
+
+    function renderDrugList() {
+      const listEl = document.getElementById('drugList');
+      listEl.innerHTML = '';
+      drugs.forEach(drug => {
+        const el = document.createElement('div');
+        el.className = `drug-item ${currentDrugId === drug.id ? 'active' : ''}`;
+        el.innerHTML = `<span>${drug.name}</span><button class="delete-btn" data-id="${drug.id}">×</button>`;
+        el.querySelector('span').onclick = () => showDrugForm(drug.id);
+        el.querySelector('.delete-btn').onclick = (e) => {
+          e.stopPropagation();
+          deleteDrug(drug.id);
+        };
+        listEl.appendChild(el);
+      });
+    }
+
+    function showAddForm() {
+      currentDrugId = null;
+      const formHtml = `
+        <h2>添加新药物</h2>
+        <div class="form-group"><label>药物名称</label><input type="text" id="name" placeholder="如：阿司匹林"></div>
+        <div class="form-group"><label>每次服用数量（片/粒）</label><input type="number" id="dosePerTime" min="0.1" step="0.1" value="1"></div>
+        <div class="form-group"><label>药物类型</label><select id="type"><option value="acute">急性用药</option><option value="chronic">慢性/长期用药</option></select></div>
+        <div class="form-group" id="targetDoseGroup" style="display:none;"><label>疗程目标总量（片）</label><input type="number" id="targetDose" min="1" placeholder="如：60"></div>
+        <div class="form-group"><label>提醒时间（24小时制，多个用逗号分隔）</label><input type="text" id="reminders" placeholder="如：08:00,20:00"></div>
+        <button onclick="saveDrug()">保存药物</button>
+      `;
+      document.getElementById('formContainer').innerHTML = formHtml;
+      document.getElementById('type').onchange = function() {
+        document.getElementById('targetDoseGroup').style.display = this.value === 'chronic' ? 'block' : 'none';
+      };
+    }
+
+    function showDrugForm(id) {
+      const drug = drugs.find(d => d.id === id);
+      if (!drug) return;
+      currentDrugId = id;
+      const isChronic = drug.type === 'chronic';
+      const formHtml = `
+        <h2>管理：${drug.name}</h2>
+        <p><strong>已服次数：</strong>${drug.takeCount || 0} 次</p>
+        <p><strong>总摄入量：</strong>${(drug.takeCount || 0) * drug.dosePerTime} 片</p>
+        ${isChronic ? `
+          <div class="form-group">
+            <label>疗程进度</label>
+            <div class="progress-container">
+              <div class="progress-bar" style="width: ${Math.min(100, ((drug.takeCount || 0) * drug.dosePerTime / drug.targetDose) * 100)}%"></div>
+            </div>
+            <p>${Math.min(100, Math.round(((drug.takeCount || 0) * drug.dosePerTime / drug.targetDose) * 100))}%</p>
+          </div>
+          <button class="take-btn" onclick="recordTake(${drug.id})">✓ 我已服药</button>
+        ` : ''}
+        <div class="form-group"><label>当前提醒时间</label><input type="text" id="editReminders" value="${drug.reminders.join(',')}"></div>
+        <button onclick="updateReminders(${drug.id})">更新提醒</button>
+      `;
+      document.getElementById('formContainer').innerHTML = formHtml;
+    }
+
+    function saveDrug() {
+      const name = document.getElementById('name').value.trim();
+      const dosePerTime = parseFloat(document.getElementById('dosePerTime').value);
+      const type = document.getElementById('type').value;
+      const targetDose = type === 'chronic' ? parseInt(document.getElementById('targetDose').value) : null;
+      const remindersStr = document.getElementById('reminders').value.trim();
+      if (!name || !dosePerTime) { alert('请填写药物名称和剂量'); return; }
+      const reminders = remindersStr.split(',').map(t => t.trim()).filter(t => t);
+      const newDrug = { id: Date.now(), name, dosePerTime, type, targetDose, reminders, takeCount: 0 };
+      drugs.push(newDrug);
+      saveToStorage();
+      renderDrugList();
+      showDrugForm(newDrug.id);
+    }
+
+    function updateReminders(id) {
+      const drug = drugs.find(d => d.id === id);
+      if (!drug) return;
+      const newTimes = document.getElementById('editReminders').value.split(',').map(t => t.trim()).filter(t => t);
+      drug.reminders = newTimes;
+      saveToStorage();
+      alert('提醒时间已更新');
+    }
+
+    function recordTake(id) {
+      const drug = drugs.find(d => d.id === id);
+      if (drug) {
+        drug.takeCount = (drug.takeCount || 0) + 1;
+        saveToStorage();
+        showDrugForm(id);
+      }
+    }
+
+    function deleteDrug(id) {
+      if (confirm('确定删除此药物？')) {
+        drugs = drugs.filter(d => d.id !== id);
+        saveToStorage();
+        currentDrugId = null;
+        renderDrugList();
+        document.getElementById('formContainer').innerHTML = '<h2>请选择或添加药物</h2>';
+      }
+    }
+
+    function saveToStorage() {
+      localStorage.setItem('drugs', JSON.stringify(drugs));
+    }
+
+    function checkReminders() {
+      const now = new Date();
+      const currentTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      drugs.forEach(drug => {
+        if (drug.reminders.includes(currentTime)) {
+          const notif = document.getElementById('notification');
+          notif.innerText = `该服用 ${drug.name} 了！剂量：${drug.dosePerTime} 片`;
+          notif.style.display = 'block';
+          setTimeout(() => notif.style.display = 'none', 5000);
+          if (Notification.permission === "granted") {
+            new Notification(`💊 服药提醒`, { body: `该服用 ${drug.name} 了！` });
+          }
+        }
+      });
+    }
+
+    document.getElementById('addNewBtn').onclick = showAddForm;
+    renderDrugList();
+    if (drugs.length > 0) showDrugForm(drugs[0].id);
+
+    setInterval(checkReminders, 60000);
+    checkReminders();
+  </script>
+</body>
+</html>
